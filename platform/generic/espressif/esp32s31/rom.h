@@ -32,6 +32,19 @@ typedef int (*rom_cache_all_fn_t)(uint32_t map);
 #define CACHE_MAP_L1_ICACHE                 (CACHE_MAP_L1_ICACHE_0 | CACHE_MAP_L1_ICACHE_1)
 #define CACHE_MAP_L1_DCACHE                  BIT(4)
 
+/*
+ * Suspend and resume of the three L1 caches (flash.c). A suspend returns
+ * the autoload state, which is handed back to the matching resume.
+ */
+typedef uint32_t (*rom_cache_suspend_fn_t)(void);
+typedef void (*rom_cache_resume_fn_t)(uint32_t autoload);
+#define ROM_Cache_Suspend_L1_CORE0_ICache  ((rom_cache_suspend_fn_t)0x2F800694U)
+#define ROM_Cache_Resume_L1_CORE0_ICache   ((rom_cache_resume_fn_t)0x2F800698U)
+#define ROM_Cache_Suspend_L1_CORE1_ICache  ((rom_cache_suspend_fn_t)0x2F8006A4U)
+#define ROM_Cache_Resume_L1_CORE1_ICache   ((rom_cache_resume_fn_t)0x2F8006A8U)
+#define ROM_Cache_Suspend_L1_DCache        ((rom_cache_suspend_fn_t)0x2F8006B4U)
+#define ROM_Cache_Resume_L1_DCache         ((rom_cache_resume_fn_t)0x2F8006B8U)
+
 /* Set the address CPU1's ROM jumps to once it leaves reset. */
 typedef void (*rom_set_cpu_boot_addr_fn_t)(uint32_t addr);
 #define ROM_Ets_Set_Cpu_Boot_Addr          ((rom_set_cpu_boot_addr_fn_t)0x2F8000A8U)

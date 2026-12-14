@@ -20,6 +20,7 @@
 #include <sbi_utils/serial/esp_uart.h>
 
 #include "cache_mmu.h"
+#include "flash.h"
 #include "platform.h"
 
 /* Espressif PMA (Physical Memory Attributes) CSR base addresses — custom
@@ -151,6 +152,10 @@ static int esp32s31_vendor_ext_provider(long funcid,
 {
 	u32 vaddr = (u32)regs->a0;
 	u32 size  = (u32)regs->a1;
+
+	/* Flash commands for S-mode: flash.c does its own argument checks. */
+	if (funcid >= S31_SBI_FLASH_FIRST && funcid <= S31_SBI_FLASH_LAST)
+		return s31_flash_ecall(funcid, regs, out);
 
 	/* Reject out-of-window ranges from S-mode: an address outside the
 	 * flash/PSRAM windows faults M-mode inside the ROM Cache_*_Addr

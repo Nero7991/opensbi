@@ -13,6 +13,7 @@ platform-objs-y += espressif/esp32s31/esp32s31.o
 platform-objs-y += espressif/esp32s31/cache_mmu.o
 platform-objs-y += espressif/esp32s31/apm.o
 platform-objs-y += espressif/esp32s31/hsm.o
+platform-objs-y += espressif/esp32s31/flash.o
 
 FW_TEXT_START    = 0x2F000000
 
