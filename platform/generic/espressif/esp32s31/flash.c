@@ -1,8 +1,8 @@
 /*
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * ESP32-S31 flash command primitive for S-mode, stage 1: read commands,
- * and erase and program of one scratch sector.
+ * ESP32-S31 flash command primitive for S-mode, stage 2: read commands,
+ * and erase and program inside the storage window.
  *
  * The flash is read all the time through the cache (SPIMEM0, the mapped
  * window at 0x40000000). Commands go through the second controller on the
@@ -648,32 +648,24 @@ static bool s31_flash_in_window(u32 off, u32 len)
 
 /*
  * The one gate for every address that an erase or program is sent with.
- * The writable range must itself lie inside the storage window, which is
- * above 16 MB: checked at build time.
+ * Checked at build time: the writable range is the storage window, exactly;
+ * the window is whole sectors, lies above 16 MB (so that the 24-bit alias
+ * of no address in it is itself writable) and above the end of the root
+ * filesystem slot, and ends inside the flash.
  */
-_Static_assert(S31_FLASH_WINDOW_BASE >= 0x01000000U &&
-	       S31_FLASH_WRITABLE_BASE >= S31_FLASH_WINDOW_BASE &&
-	       S31_FLASH_WRITABLE_SIZE <= S31_FLASH_WINDOW_SIZE &&
-	       S31_FLASH_WRITABLE_BASE - S31_FLASH_WINDOW_BASE <=
-	       S31_FLASH_WINDOW_SIZE - S31_FLASH_WRITABLE_SIZE &&
+_Static_assert(S31_FLASH_WRITABLE_BASE == S31_FLASH_WINDOW_BASE &&
+	       S31_FLASH_WRITABLE_SIZE == S31_FLASH_WINDOW_SIZE,
+	       "writable range is not the storage window");
+_Static_assert(S31_FLASH_WRITABLE_SIZE &&
 	       !(S31_FLASH_WRITABLE_BASE % S31_FLASH_SECTOR) &&
 	       !(S31_FLASH_WRITABLE_SIZE % S31_FLASH_SECTOR),
-	       "writable range outside the storage window");
-
-/*
- * Stage 1 is a test of the primitive on scratch sectors: the range is a few
- * sectors at most, and it does not touch the two address patterns left at
- * the top of the window (S31_FLASH_KEEP*), which the read test uses.
- */
-#define S31_RANGES_APART(b1, s1, b2, s2) \
-	((b1) + (s1) <= (b2) || (b2) + (s2) <= (b1))
-_Static_assert(S31_FLASH_WRITABLE_SIZE <= S31_FLASH_WRITABLE_MAX,
-	       "writable range larger than stage 1 allows");
-_Static_assert(S31_RANGES_APART(S31_FLASH_WRITABLE_BASE, S31_FLASH_WRITABLE_SIZE,
-				S31_FLASH_KEEP0_BASE, S31_FLASH_KEEP_SIZE) &&
-	       S31_RANGES_APART(S31_FLASH_WRITABLE_BASE, S31_FLASH_WRITABLE_SIZE,
-				S31_FLASH_KEEP1_BASE, S31_FLASH_KEEP_SIZE),
-	       "writable range overlaps a pattern that must stay");
+	       "writable range is not whole sectors");
+_Static_assert(S31_FLASH_WRITABLE_BASE >= 0x01000000U &&
+	       S31_FLASH_WRITABLE_BASE >= S31_FLASH_ROOTFS_END,
+	       "writable range reaches below 16 MB or into the root filesystem slot");
+_Static_assert(S31_FLASH_WRITABLE_BASE < S31_FLASH_SIZE &&
+	       S31_FLASH_WRITABLE_SIZE <= S31_FLASH_SIZE - S31_FLASH_WRITABLE_BASE,
+	       "writable range runs past the end of the flash");
 
 static bool s31_flash_writable(u32 off, u32 len)
 {

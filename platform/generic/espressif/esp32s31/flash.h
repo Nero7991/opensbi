@@ -49,23 +49,23 @@ struct sbi_ecall_return;
 #define S31_FLASH_CHUNK			64U	/* the controller's data buffer */
 
 /*
- * What erase and program accept, inside the storage window. Stage 1: one
- * scratch sector in the middle of the window and nothing else.
+ * What erase and program accept. Stage 2: the storage window, all of it and
+ * nothing else (an MTD device and a filesystem live there). flash.c checks
+ * at build time that the two ranges are the same and that they lie above
+ * 16 MB and above the end of the root filesystem slot.
  */
-#define S31_FLASH_WRITABLE_BASE		0x01e00000U
-#define S31_FLASH_WRITABLE_SIZE		0x00001000U
+#define S31_FLASH_WRITABLE_BASE		0x01c00000U
+#define S31_FLASH_WRITABLE_SIZE		0x00400000U
 #define S31_FLASH_SECTOR		0x1000U
 #define S31_FLASH_PAGE			0x100U
-#define S31_FLASH_WRITABLE_MAX		(4 * S31_FLASH_SECTOR)
 
 /*
- * Two 64 KiB patterns written on 2026-12-13, every 16-byte record holding
- * its own flash address. The read test of the address framing depends on
- * them: the writable range of stage 1 must stay clear of both.
+ * What must never be written from here: everything below the storage
+ * window. The root filesystem slot of the 32 MB layout ends where the
+ * window starts; the flash itself ends where the window ends.
  */
-#define S31_FLASH_KEEP0_BASE		0x01f80000U
-#define S31_FLASH_KEEP1_BASE		0x01ff0000U
-#define S31_FLASH_KEEP_SIZE		0x00010000U
+#define S31_FLASH_ROOTFS_END		0x01c00000U
+#define S31_FLASH_SIZE			0x02000000U
 
 /* The SPL maps flash 0x100000 and up at 0x40000000. */
 #define S31_FLASH_MAP_BASE		0x40000000U
