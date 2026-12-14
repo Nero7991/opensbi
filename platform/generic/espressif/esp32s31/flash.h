@@ -56,6 +56,16 @@ struct sbi_ecall_return;
 #define S31_FLASH_WRITABLE_SIZE		0x00001000U
 #define S31_FLASH_SECTOR		0x1000U
 #define S31_FLASH_PAGE			0x100U
+#define S31_FLASH_WRITABLE_MAX		(4 * S31_FLASH_SECTOR)
+
+/*
+ * Two 64 KiB patterns written on 2026-12-13, every 16-byte record holding
+ * its own flash address. The read test of the address framing depends on
+ * them: the writable range of stage 1 must stay clear of both.
+ */
+#define S31_FLASH_KEEP0_BASE		0x01f80000U
+#define S31_FLASH_KEEP1_BASE		0x01ff0000U
+#define S31_FLASH_KEEP_SIZE		0x00010000U
 
 /* The SPL maps flash 0x100000 and up at 0x40000000. */
 #define S31_FLASH_MAP_BASE		0x40000000U

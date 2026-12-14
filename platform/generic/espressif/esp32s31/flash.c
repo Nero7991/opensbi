@@ -28,7 +28,9 @@
  * Write commands: 06h (write enable), 21h (4 KiB sector erase, 4-byte
  * address) and 12h (page program, 4-byte address), accepted only for
  * addresses inside S31_FLASH_WRITABLE_*, compile-time constants checked
- * here whatever S-mode passes. The 4-byte opcodes take four address bytes
+ * here whatever S-mode passes, once when the call arrives and once more
+ * directly before the opcode is sent. 04h (write disable) is sent only if
+ * the flash left its write enable latch set after such a command. The 4-byte opcodes take four address bytes
  * in either address mode of the flash, so the flash's address mode, its
  * extended address register and its status registers are never written:
  * there is no status write, no B7h/E9h/C5h and no chip or block erase
@@ -108,6 +110,7 @@
 #define FLASH_CMD_RDSR3		0x15
 #define FLASH_CMD_FAST_READ4	0x0c	/* 4-byte address, 8 dummy cycles */
 #define FLASH_CMD_WREN		0x06
+#define FLASH_CMD_WRDI		0x04
 #define FLASH_CMD_SE4		0x21	/* 4 KiB sector erase, 4-byte address */
 #define FLASH_CMD_PP4		0x12	/* page program, 4-byte address */
 
@@ -136,6 +139,9 @@
 #define STEP_UNSTALL		3
 #define STEP_WEL		4	/* write enable not taken: nothing was sent */
 #define STEP_BUSY		5	/* flash busy before the command: nothing was sent */
+#define STEP_GATE		6	/* address refused at the point of sending: nothing was sent */
+#define STEP_WEL_LEFT		7	/* write enable still set afterwards: the flash did
+					 * not take the command */
 
 /* Full digital-system reset, as esp32s31.c does it. */
 #define LP_SYSTEM_SYS_CTRL_REG	0x20700008U
@@ -326,11 +332,37 @@ static void __noreturn s31_flash_reset_system(void)
 		wfi();
 }
 
+static bool s31_flash_write_ok(long funcid, u32 off, u32 len);
+
 /*
- * Erase one sector or program up to 64 bytes. The address was checked by
- * the caller. Order: the flash must be idle; write enable; the write enable
- * latch must read back set (if not, the flash refused and nothing more is
- * sent); the command; status polls until the flash is idle again.
+ * Status polls until the flash is idle. The caches cannot be resumed while
+ * it is busy (the kernel's root filesystem would read garbage), so if it
+ * stays busy past the limit, counted from t0, the system is reset.
+ */
+static u32 s31_flash_wait_idle(u32 t0, u32 *polls)
+{
+	u32 sr = 0, n = 0;
+
+	do {
+		if (s31_flash_read_sr1(&sr) && !(sr & FLASH_SR1_WIP))
+			break;
+		if (s31_cycles() - t0 > WIP_LIMIT_CYCLES ||
+		    ++n > GUARD_WIP_POLLS)
+			s31_flash_reset_system();
+	} while (1);
+	if (polls)
+		*polls = n;
+
+	return sr;
+}
+
+/*
+ * Erase one sector or program up to 64 bytes. Order: the flash must be
+ * idle; the address is checked again; write enable; the write enable latch
+ * must read back set (if not, the flash refused and nothing more is sent);
+ * the command; status polls until the flash is idle again; the write
+ * enable latch must be clear again (the flash clears it when it has run a
+ * program or erase; if it is still set the command was not taken).
  */
 static bool s31_flash_write_cmd(long funcid, u32 off, u32 len, u32 *res)
 {
@@ -340,8 +372,20 @@ static bool s31_flash_write_cmd(long funcid, u32 off, u32 len, u32 *res)
 	if (!s31_flash_read_sr1(&sr))
 		return false;
 	if (sr & FLASH_SR1_WIP) {
+		/* Nobody else sends commands, so this should not happen.
+		 * Nothing is sent, but the flash must be idle before the
+		 * caches come back. */
 		res[S31_FLASH_RES_W_SR_WEL] = sr;
+		res[S31_FLASH_RES_W_SR_END] =
+			s31_flash_wait_idle(s31_cycles(), &polls);
+		res[S31_FLASH_RES_W_POLLS] = polls;
 		res[S31_FLASH_RES_STEP] = STEP_BUSY;
+		return false;
+	}
+	/* The gate again, where the opcode is sent: a caller added later
+	 * cannot get past it. */
+	if (!s31_flash_write_ok(funcid, off, len)) {
+		res[S31_FLASH_RES_STEP] = STEP_GATE;
 		return false;
 	}
 	if (!s31_spi1_cmd(FLASH_CMD_WREN, false, 0, 0, NULL, 0, NULL,
@@ -365,16 +409,18 @@ static bool s31_flash_write_cmd(long funcid, u32 off, u32 len, u32 *res)
 	res[S31_FLASH_RES_W_CYC_CMD] = s31_cycles() - t0;
 
 	/* From here the flash may be busy, whatever the controller said. */
-	do {
-		if (s31_flash_read_sr1(&sr) && !(sr & FLASH_SR1_WIP))
-			break;
-		if (s31_cycles() - t0 > WIP_LIMIT_CYCLES ||
-		    ++polls > GUARD_WIP_POLLS)
-			s31_flash_reset_system();
-	} while (1);
+	sr = s31_flash_wait_idle(t0, &polls);
 	res[S31_FLASH_RES_W_CYC_WIP] = s31_cycles() - t0;
 	res[S31_FLASH_RES_W_POLLS] = polls;
 	res[S31_FLASH_RES_W_SR_END] = sr;
+
+	if (sr & FLASH_SR1_WEL) {
+		/* Do not leave the latch set for whatever comes next. */
+		s31_spi1_cmd(FLASH_CMD_WRDI, false, 0, 0, NULL, 0, NULL,
+			     SPI1_CMD_USR);
+		res[S31_FLASH_RES_STEP] = STEP_WEL_LEFT;
+		return false;
+	}
 
 	return ok;
 }
@@ -440,9 +486,12 @@ static bool s31_flash_commands(long funcid, u32 off, u32 len, u32 *res)
 		ok = s31_spi1_read_cmd(FLASH_CMD_FAST_READ4, true, off, len,
 				       &res[S31_FLASH_RES_DATA]);
 		res[S31_FLASH_RES_DATA_LEN] = len;
-	} else {
+	} else if (funcid == S31_SBI_FLASH_ERASE4K ||
+		   funcid == S31_SBI_FLASH_PROGRAM) {
 		ok = s31_flash_write_cmd(funcid, off, len, res);
 		res[S31_FLASH_RES_DATA_LEN] = len;
+	} else {
+		ok = false;
 	}
 
 	if (sus & SPI1_SUS_AUTO)
@@ -534,10 +583,20 @@ static int s31_flash_op(long funcid, u32 hart, u32 off, u32 len)
 	ROM_Cache_Resume_L1_DCache(dc);
 	ROM_Cache_Resume_L1_CORE0_ICache(ic0);
 	ROM_Cache_Resume_L1_CORE1_ICache(ic1);
-	/* What the data cache holds of the changed range is stale now. */
-	if (funcid == S31_SBI_FLASH_ERASE4K || funcid == S31_SBI_FLASH_PROGRAM)
-		s31_dcache_invalidate(S31_FLASH_MAP_BASE + off -
-				      S31_FLASH_MAP_OFFSET, len);
+	/* What the data cache holds of the changed range is stale now. The
+	 * range is widened to whole 256-byte flash pages (a multiple of the
+	 * cache line), so that the ROM never sees an unaligned request; a
+	 * program does not cross a page, an erase is a whole sector. Lines of
+	 * the flash window are never dirty, so dropping more is harmless. */
+	if (funcid == S31_SBI_FLASH_ERASE4K ||
+	    funcid == S31_SBI_FLASH_PROGRAM) {
+		u32 first = off & ~(S31_FLASH_PAGE - 1);
+		u32 end = (off + len + S31_FLASH_PAGE - 1) &
+			  ~(S31_FLASH_PAGE - 1);
+
+		s31_dcache_invalidate(S31_FLASH_MAP_BASE + first -
+				      S31_FLASH_MAP_OFFSET, end - first);
+	}
 	t5 = s31_cycles();
 
 	res[S31_FLASH_RES_AUTOLOAD + 0] = ic0;
@@ -601,10 +660,44 @@ _Static_assert(S31_FLASH_WINDOW_BASE >= 0x01000000U &&
 	       !(S31_FLASH_WRITABLE_SIZE % S31_FLASH_SECTOR),
 	       "writable range outside the storage window");
 
+/*
+ * Stage 1 is a test of the primitive on scratch sectors: the range is a few
+ * sectors at most, and it does not touch the two address patterns left at
+ * the top of the window (S31_FLASH_KEEP*), which the read test uses.
+ */
+#define S31_RANGES_APART(b1, s1, b2, s2) \
+	((b1) + (s1) <= (b2) || (b2) + (s2) <= (b1))
+_Static_assert(S31_FLASH_WRITABLE_SIZE <= S31_FLASH_WRITABLE_MAX,
+	       "writable range larger than stage 1 allows");
+_Static_assert(S31_RANGES_APART(S31_FLASH_WRITABLE_BASE, S31_FLASH_WRITABLE_SIZE,
+				S31_FLASH_KEEP0_BASE, S31_FLASH_KEEP_SIZE) &&
+	       S31_RANGES_APART(S31_FLASH_WRITABLE_BASE, S31_FLASH_WRITABLE_SIZE,
+				S31_FLASH_KEEP1_BASE, S31_FLASH_KEEP_SIZE),
+	       "writable range overlaps a pattern that must stay");
+
 static bool s31_flash_writable(u32 off, u32 len)
 {
 	return s31_flash_in_range(off, len, S31_FLASH_WRITABLE_BASE,
 				  S31_FLASH_WRITABLE_SIZE);
+}
+
+/*
+ * Everything an erase or program request must satisfy. Used when the call
+ * arrives and again directly before the opcode goes out.
+ */
+static bool s31_flash_write_ok(long funcid, u32 off, u32 len)
+{
+	switch (funcid) {
+	case S31_SBI_FLASH_ERASE4K:
+		return len == S31_FLASH_SECTOR && !(off % S31_FLASH_SECTOR) &&
+		       s31_flash_writable(off, len);
+	case S31_SBI_FLASH_PROGRAM:
+		/* At most one chunk, and not across a 256-byte page of the
+		 * flash (the address would wrap inside the page). */
+		return len <= S31_FLASH_CHUNK && s31_flash_writable(off, len) &&
+		       (off % S31_FLASH_PAGE) + len <= S31_FLASH_PAGE;
+	}
+	return false;
 }
 
 int s31_flash_ecall(long funcid, struct sbi_trap_regs *regs,
@@ -658,15 +751,11 @@ int s31_flash_ecall(long funcid, struct sbi_trap_regs *regs,
 		s31_flash_stage[a0] = a1;
 		return 0;
 	case S31_SBI_FLASH_ERASE4K:
-		if ((a0 % S31_FLASH_SECTOR) ||
-		    !s31_flash_writable(a0, S31_FLASH_SECTOR))
+		if (!s31_flash_write_ok(funcid, a0, S31_FLASH_SECTOR))
 			return SBI_EINVAL;
 		return s31_flash_op(funcid, hart, a0, S31_FLASH_SECTOR);
 	case S31_SBI_FLASH_PROGRAM:
-		/* Inside the writable range, at most one chunk, and not
-		 * across a 256-byte page of the flash (it would wrap). */
-		if (a1 > S31_FLASH_CHUNK || !s31_flash_writable(a0, a1) ||
-		    (a0 % S31_FLASH_PAGE) + a1 > S31_FLASH_PAGE)
+		if (!s31_flash_write_ok(funcid, a0, a1))
 			return SBI_EINVAL;
 		return s31_flash_op(funcid, hart, a0, a1);
 	case S31_SBI_FLASH_RESULT:
