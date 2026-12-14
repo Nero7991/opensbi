@@ -16,7 +16,8 @@ struct sbi_ecall_return;
 
 /* Function ids 0 to 5 are the cache maintenance calls (esp32s31.c). */
 #define S31_SBI_FLASH_FIRST		0x10
-#define S31_SBI_FLASH_CAPS		0x10	/* a0: 0 caps, 1 window base, 2 window size */
+#define S31_SBI_FLASH_CAPS		0x10	/* a0: 0 caps, 1 window base, 2 window size,
+						 * 3 writable base, 4 writable size */
 #define S31_SBI_FLASH_PREPARE		0x11	/* a0: hart to be held */
 #define S31_SBI_FLASH_PARK		0x12	/* called on the hart to be held */
 #define S31_SBI_FLASH_PARK_STATUS	0x13	/* a0: hart; bit 0 entered, bit 1 left */
@@ -24,6 +25,9 @@ struct sbi_ecall_return;
 #define S31_SBI_FLASH_INFO		0x15	/* JEDEC ID, status registers, register dump */
 #define S31_SBI_FLASH_READ		0x16	/* a0: flash offset, a1: length (1..64) */
 #define S31_SBI_FLASH_RESULT		0x17	/* a0: index of a result word */
+#define S31_SBI_FLASH_STAGE		0x18	/* a0: word index (0..15), a1: data to program */
+#define S31_SBI_FLASH_ERASE4K		0x19	/* a0: flash offset of a 4 KiB sector */
+#define S31_SBI_FLASH_PROGRAM		0x1a	/* a0: flash offset, a1: length (1..64) */
 #define S31_SBI_FLASH_LAST		0x1f
 
 /* Word 0 of FLASH_CAPS: interface version in the upper half, what this
@@ -32,7 +36,7 @@ struct sbi_ecall_return;
 #define S31_FLASH_CAP_READ		(1U << 1)
 #define S31_FLASH_CAP_WRITE		(1U << 2)	/* erase and program */
 #define S31_FLASH_CAPS_WORD		((1U << 16) | S31_FLASH_CAP_INFO | \
-					 S31_FLASH_CAP_READ)
+					 S31_FLASH_CAP_READ | S31_FLASH_CAP_WRITE)
 
 /*
  * The storage window: the only part of the flash a command with an address
@@ -44,6 +48,19 @@ struct sbi_ecall_return;
 #define S31_FLASH_WINDOW_SIZE		0x00400000U
 #define S31_FLASH_CHUNK			64U	/* the controller's data buffer */
 
+/*
+ * What erase and program accept, inside the storage window. Stage 1: one
+ * scratch sector in the middle of the window and nothing else.
+ */
+#define S31_FLASH_WRITABLE_BASE		0x01e00000U
+#define S31_FLASH_WRITABLE_SIZE		0x00001000U
+#define S31_FLASH_SECTOR		0x1000U
+#define S31_FLASH_PAGE			0x100U
+
+/* The SPL maps flash 0x100000 and up at 0x40000000. */
+#define S31_FLASH_MAP_BASE		0x40000000U
+#define S31_FLASH_MAP_OFFSET		0x00100000U
+
 /* Result words of the last INFO or READ, fetched with FLASH_RESULT. */
 #define S31_FLASH_RES_SEQ		0	/* operations since boot */
 #define S31_FLASH_RES_FUNC		1
@@ -53,6 +70,11 @@ struct sbi_ecall_return;
 #define S31_FLASH_RES_SR1		5
 #define S31_FLASH_RES_SR2		6
 #define S31_FLASH_RES_SR3		7
+/* After ERASE4K or PROGRAM, in place of the four words above: */
+#define S31_FLASH_RES_W_SR_WEL		4	/* status register 1 after the write enable */
+#define S31_FLASH_RES_W_SR_END		5	/* status register 1 when the flash was idle again */
+#define S31_FLASH_RES_W_CYC_CMD		6	/* cycles until the controller's command bit cleared */
+#define S31_FLASH_RES_W_CYC_WIP		7	/* cycles from the command until WIP was clear */
 #define S31_FLASH_RES_SPI1		8	/* 12 words: CMD CTRL CLOCK USER USER1 USER2 MISC
 						 * CACHE_FCTRL WAITI_CTRL SUS_CTRL SUS_CMD SUS_STATUS */
 #define S31_FLASH_RES_SPI0_BEFORE	20	/* 6 words: CTRL USER USER1 USER2 RD_STATUS CACHE_FCTRL */
@@ -70,6 +92,7 @@ struct sbi_ecall_return;
 #define S31_FLASH_RES_CYC_TOTAL		44
 #define S31_FLASH_RES_SPI1_DIFF		45	/* SPIMEM1 registers that did not read back as saved */
 #define S31_FLASH_RES_DATA_LEN		46
+#define S31_FLASH_RES_W_POLLS		47	/* status reads until WIP was clear */
 #define S31_FLASH_RES_DATA		48	/* 16 words, first byte in bits 7:0 of the first */
 #define S31_FLASH_RES_WORDS		64
 
