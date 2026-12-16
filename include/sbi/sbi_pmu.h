@@ -17,7 +17,16 @@ struct sbi_scratch;
 
 /* Event related macros */
 /* Maximum number of hardware events that can mapped by OpenSBI */
+/*
+ * Entries of the hardware event map, allocated from the heap at boot
+ * (32 bytes each). A platform without an FDT PMU description can make it
+ * smaller with CONFIG_SBI_PMU_HW_EVENT_MAX.
+ */
+#ifdef CONFIG_SBI_PMU_HW_EVENT_MAX
+#define SBI_PMU_HW_EVENT_MAX CONFIG_SBI_PMU_HW_EVENT_MAX
+#else
 #define SBI_PMU_HW_EVENT_MAX 256
+#endif
 
 /* Counter related macros */
 #define SBI_PMU_FW_CTR_MAX 16

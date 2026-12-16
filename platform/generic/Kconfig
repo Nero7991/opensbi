@@ -4,7 +4,7 @@ config PLATFORM_GENERIC
 	bool
 	select FDT
 	select FDT_DOMAIN
-	select FDT_PMU
+	imply FDT_PMU
 	default y
 
 if PLATFORM_GENERIC

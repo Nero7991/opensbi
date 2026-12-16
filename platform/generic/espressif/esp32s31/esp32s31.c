@@ -20,6 +20,7 @@
 #include <sbi_utils/serial/esp_uart.h>
 
 #include "cache_mmu.h"
+#include "config.h"
 #include "flash.h"
 #include "platform.h"
 
@@ -90,6 +91,46 @@ static void s31_pma_init(void)
 		  ESP32S31_PMA_PSRAM_CFG);
 }
 
+/*
+ * Internal SRAM between the end of this firmware (stacks and heap included)
+ * and the next 64 KiB boundary is inside the firmware's M-mode RW region,
+ * which PMP rounds up to a power of two. A smaller region at the top of that
+ * range gives the part nothing here uses back to S-mode, for the radio
+ * driver's heap. The largest naturally aligned block that ends at
+ * S31_SRAM_GIVE_END and starts at or above the firmware end is taken. The
+ * vendor SBI function S31_SBI_SRAM_FREE_BASE tells S-mode where it starts.
+ */
+#define S31_SRAM_GIVE_END	0x2F030000UL
+#define S31_SRAM_GIVE_MIN	0x1000UL
+#define S31_SBI_SRAM_FREE_BASE	0x20
+
+static unsigned long s31_sram_free_base;
+
+static void s31_sram_give(const struct sbi_scratch *scratch)
+{
+	unsigned long fw_end = scratch->fw_start + scratch->fw_size;
+	unsigned long size, best = 0;
+	int rc;
+
+	for (size = S31_SRAM_GIVE_MIN; size <= HP_RAM_SIZE; size <<= 1) {
+		unsigned long base = S31_SRAM_GIVE_END - size;
+
+		if ((base & (size - 1)) || base < fw_end)
+			break;
+		best = size;
+	}
+	if (!best || fw_end > S31_SRAM_GIVE_END)
+		return;
+	rc = sbi_domain_root_add_memrange(S31_SRAM_GIVE_END - best, best, best,
+					  SBI_DOMAIN_MEMREGION_SHARED_SURW_MRW);
+	if (rc) {
+		sbi_printf("OpenSBI: ESP32-S31 SRAM above 0x%lx not given to S-mode (%d)\n",
+			   fw_end, rc);
+		return;
+	}
+	s31_sram_free_base = S31_SRAM_GIVE_END - best;
+}
+
 /* The U-Boot dtb (the SPL FIT's fdt-1) as received in a1. early_init
  * redirects OpenSBI's own root.next_arg1 to a writable heap copy for its
  * fixups; this holds the original PSRAM dtb so final_init can hand it back
@@ -114,6 +155,7 @@ static int esp32s31_early_init(bool cold_boot, const void *fdt,
 				   S31_FIXUP_FDT_SIZE))
 		root.next_arg1 = (unsigned long)fbuf;
 
+	s31_sram_give(sbi_scratch_thishart_ptr());
 	s31_apm_init();
 	sbi_system_reset_add_device(&s31_reset);
 	s31_hsm_register();
@@ -152,6 +194,14 @@ static int esp32s31_vendor_ext_provider(long funcid,
 {
 	u32 vaddr = (u32)regs->a0;
 	u32 size  = (u32)regs->a1;
+
+	/* Where the SRAM given to S-mode starts (s31_sram_give). */
+	if (funcid == S31_SBI_SRAM_FREE_BASE) {
+		if (!s31_sram_free_base)
+			return SBI_ENOTSUPP;
+		out->value = s31_sram_free_base;
+		return 0;
+	}
 
 	/* Flash commands for S-mode: flash.c does its own argument checks. */
 	if (funcid >= S31_SBI_FLASH_FIRST && funcid <= S31_SBI_FLASH_LAST)

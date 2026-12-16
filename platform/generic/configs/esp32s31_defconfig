@@ -15,3 +15,9 @@ CONFIG_FDT_SERIAL_ESPRESSIF=y
 # CONFIG_SBI_ECALL_FWFT is not set
 # CONFIG_SBI_ECALL_DBTR is not set
 # CONFIG_SBI_ECALL_SSE is not set
+
+# Internal SRAM for the radio heap (docs/perf/2026-12-16_sram-for-radio-heap.md
+# in the board repository): no FDT PMU description on this chip, so no event
+# map of 256 entries (8 KiB of heap) and no 8 KiB event table in .bss.
+# CONFIG_FDT_PMU is not set
+CONFIG_SBI_PMU_HW_EVENT_MAX=16

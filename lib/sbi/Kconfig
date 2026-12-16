@@ -6,6 +6,14 @@ config CONSOLE_EARLY_BUFFER_SIZE
 	int "Early console buffer size (bytes)"
 	default 256
 
+config SBI_PMU_HW_EVENT_MAX
+	int "Entries of the PMU hardware event map"
+	range 16 256
+	default 256
+	help
+	  The map is allocated from the firmware heap at boot, 32 bytes an
+	  entry. Only FDT PMU descriptions and platform code add entries.
+
 config SBI_ECALL_TIME
 	bool "Timer extension"
 	default y
